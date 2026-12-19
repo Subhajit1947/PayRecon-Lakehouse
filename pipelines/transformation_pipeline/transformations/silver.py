@@ -158,3 +158,100 @@ def silver_settlements():
     )
 
 
+
+
+dp.create_streaming_table(
+    name="silver_quarantine_records",
+    comment="Unified dead-letter queue trapping all corrupt and rescued rows across sources",
+)
+
+
+@dp.append_flow(target="silver_quarantine_records", name="quarantine_orders_flow")
+def quarantine_orders_flow():
+    df = spark.readStream.table("fintech.bronze.bronze_orders")
+    err = (
+        F.when(F.col("_rescued_data").isNotNull(), F.lit("RESCUED_DATA_TYPE_MISMATCH"))
+        .when(F.col("order_id").isNull() | F.col("user_id").isNull(), F.lit("NULL_PRIMARY_KEY"))
+        .when(F.col("order_amount").isNull() | (F.col("order_amount") <= 0), F.lit("NEGATIVE_OR_ZERO_AMOUNT"))
+        .when(~F.upper(F.trim(F.col("order_status"))).isin("PAID", "FAILED", "REFUNDED"), F.lit("INVALID_STATUS_ENUM"))
+        .when(F.col("currency") != "INR", F.lit("INVALID_CURRENCY"))
+    )
+    return (
+        df.withColumn("error_reason", err)
+        .filter(F.col("error_reason").isNotNull())
+        .select(
+            F.expr("uuid()").alias("quarantine_id"),
+            F.lit("orders").alias("source_system"),
+            F.coalesce(F.col("order_id"), F.col("user_id")).alias("record_key"),
+            F.col("error_reason"),
+            F.to_json(F.struct(*[c for c in df.columns if not c.startswith("_")])).alias("raw_payload"),
+            F.col("_rescued_data").alias("rescued_data"),
+            F.col("_source_file").alias("source_file"),
+            F.regexp_extract(F.col("_source_file"), r"(\d{4}-\d{2}-\d{2})", 1).cast("date").alias("batch_date"),
+            F.current_timestamp().alias("quarantined_at"),
+        )
+    )
+
+
+@dp.append_flow(target="silver_quarantine_records", name="quarantine_payments_flow")
+def quarantine_payments_flow():
+    df = spark.readStream.table("fintech.bronze.bronze_payments")
+    err = (
+        F.when(F.col("_rescued_data").isNotNull(), F.lit("RESCUED_DATA_TYPE_MISMATCH"))
+        .when(
+            F.col("event_id").isNull() | F.col("payment_id").isNull() | F.col("order_id").isNull(),
+            F.lit("NULL_PRIMARY_KEY"),
+        )
+        .when(F.col("amount").isNull() | (F.col("amount") <= 0), F.lit("NEGATIVE_OR_ZERO_AMOUNT"))
+        .when(~F.lower(F.trim(F.col("event_type"))).isin("authorized", "captured", "refunded", "failed"), F.lit("INVALID_STATUS_ENUM"))
+        .when((F.col("gateway_fee") < 0) | (F.col("gst_on_fee") < 0), F.lit("NEGATIVE_FEE_OR_GST"))
+    )
+    return (
+        df.withColumn("error_reason", err)
+        .filter(F.col("error_reason").isNotNull())
+        .select(
+            F.expr("uuid()").alias("quarantine_id"),
+            F.lit("payments").alias("source_system"),
+            F.coalesce(F.col("payment_id"), F.col("event_id")).alias("record_key"),
+            F.col("error_reason"),
+            F.to_json(F.struct(*[c for c in df.columns if not c.startswith("_")])).alias("raw_payload"),
+            F.col("_rescued_data").alias("rescued_data"),
+            F.col("_source_file").alias("source_file"),
+            F.regexp_extract(F.col("_source_file"), r"(\d{4}-\d{2}-\d{2})", 1).cast("date").alias("batch_date"),
+            F.current_timestamp().alias("quarantined_at"),
+        )
+    )
+
+
+@dp.append_flow(target="silver_quarantine_records", name="quarantine_settlements_flow")
+def quarantine_settlements_flow():
+    df = spark.readStream.table("fintech.bronze.bronze_settlements")
+    err = (
+        F.when(F.col("_rescued_data").isNotNull(), F.lit("RESCUED_DATA_TYPE_MISMATCH"))
+        .when(
+            F.col("settlement_id").isNull() | F.col("payment_id").isNull() | F.col("bank_utr").isNull(),
+            F.lit("NULL_PRIMARY_KEY"),
+        )
+        .when(
+            F.col("gross_amount").isNull() | (F.col("gross_amount") <= 0) |
+            F.col("net_settled_amount").isNull() | (F.col("net_settled_amount") <= 0),
+            F.lit("NEGATIVE_OR_ZERO_AMOUNT"),
+        )
+        .when((F.col("gateway_fee") < 0) | (F.col("gst_on_fee") < 0), F.lit("NEGATIVE_FEE_OR_GST"))
+    )
+    return (
+        df.withColumn("error_reason", err)
+        .filter(F.col("error_reason").isNotNull())
+        .select(
+            F.expr("uuid()").alias("quarantine_id"),
+            F.lit("settlements").alias("source_system"),
+            F.coalesce(F.col("settlement_id"), F.col("payment_id")).alias("record_key"),
+            F.col("error_reason"),
+            F.to_json(F.struct(*[c for c in df.columns if not c.startswith("_")])).alias("raw_payload"),
+            F.col("_rescued_data").alias("rescued_data"),
+            F.col("_source_file").alias("source_file"),
+            F.regexp_extract(F.col("_source_file"), r"(\d{4}-\d{2}-\d{2})", 1).cast("date").alias("batch_date"),
+            F.current_timestamp().alias("quarantined_at"),
+        )
+    )
+

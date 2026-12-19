@@ -128,4 +128,33 @@ dp.create_auto_cdc_flow(
 )
 
 
+@dp.table(
+    name="silver_settlements",
+    comment="Cleaned, deduplicated, DECIMAL-precision bank settlements",
+)
+@dp.expect_all_or_drop({
+    "no_rescued_data": "_rescued_data IS NULL",
+    "valid_settlement_keys": "settlement_id IS NOT NULL AND payment_id IS NOT NULL AND bank_utr IS NOT NULL",
+    "positive_settled_amounts": "bank_gross_amount > 0 AND bank_net_settled_amount > 0",
+    "non_negative_bank_fees": "bank_gateway_fee >= 0 AND bank_gst_on_fee >= 0",
+})
+def silver_settlements():
+    df = spark.readStream.table("fintech.bronze.bronze_settlements")
+    return (
+        df.select(
+            F.col("settlement_id").cast("string").alias("settlement_id"),
+            F.col("payment_id").cast("string").alias("payment_id"),
+            F.col("order_id").cast("string").alias("order_id"),
+            F.col("gross_amount").cast("decimal(12,2)").alias("bank_gross_amount"),
+            F.col("gateway_fee").cast("decimal(12,2)").alias("bank_gateway_fee"),
+            F.col("gst_on_fee").cast("decimal(12,2)").alias("bank_gst_on_fee"),
+            F.col("net_settled_amount").cast("decimal(12,2)").alias("bank_net_settled_amount"),
+            F.col("currency").cast("string").alias("currency"),
+            F.to_date(F.col("settlement_date"), "yyyy-MM-dd").alias("settlement_date"),
+            F.col("bank_utr").cast("string").alias("bank_utr"),
+            F.col("_rescued_data"),
+        )
+        .dropDuplicates(["settlement_id"])
+    )
+
 
